@@ -80,6 +80,7 @@ const PATH_SEP = '/';
 interface IGlobWrapper {
 	regexp: RegExp;
 	include: boolean;
+	anchored: boolean;
 }
 
 class FilePatternAssociation {
@@ -95,12 +96,18 @@ class FilePatternAssociation {
 					patternString = patternString.substring(1);
 				}
 				if (patternString.length > 0) {
+					let anchored = false;
 					if (patternString[0] === PATH_SEP) {
 						patternString = patternString.substring(1);
+						// A leading '/' anchors the pattern to the folder root, but only when the
+						// association is scoped to a folder. Without a folder there is no root to
+						// anchor to, so the pattern keeps matching at any depth as before.
+						anchored = !!folderUri;
 					}
 					this.globWrappers.push({
-						regexp: createRegex('**/' + patternString, { extended: true, globstar: true }),
-						include: include,
+						regexp: createRegex(anchored ? patternString : '**/' + patternString, { extended: true, globstar: true }),
+						include,
+						anchored,
 					});
 				}
 			};
@@ -122,8 +129,10 @@ class FilePatternAssociation {
 			return false;
 		}
 		let match = false;
-		for (const { regexp, include } of this.globWrappers) {
-			if (regexp.test(fileName)) {
+		for (const { regexp, include, anchored } of this.globWrappers) {
+			// Anchored patterns are matched against the path relative to the folder root.
+			const target = anchored ? fileName.substring(this.folderUri!.length) : fileName;
+			if (regexp.test(target)) {
 				match = include;
 			}
 		}

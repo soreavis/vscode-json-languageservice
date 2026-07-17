@@ -1507,6 +1507,61 @@ suite('JSON Schema', () => {
 		assertMatchingSchemas(ls, positives, negatives);
 	});
 
+	test('Schema matching, where fileMatch is anchored to the folder root with a leading slash', async function () {
+
+		const ls = getLanguageService({ workspaceContext });
+		ls.configure({ schemas: [{ uri: 'http://myschemastore/myschemabar', fileMatch: ['/*.json'], folderUri: 'file:///folder1', schema: { type: 'object', required: ['foo'] } }] });
+
+		const positives = ['file:///folder1/a.json', 'file:///folder1/a.json?f=true', 'file:///folder1/a.json#f=true'];
+		const negatives = ['file:///folder1/sub/b.json', 'file:///folder1/sub/deep/c.json', 'file:///folder2/a.json', 'file:///folder11/a.json'];
+
+		assertMatchingSchemas(ls, positives, negatives);
+	});
+
+	test('Schema matching, where an anchored fileMatch uses a double-star to match at any depth', async function () {
+
+		const ls = getLanguageService({ workspaceContext });
+		ls.configure({ schemas: [{ uri: 'http://myschemastore/myschemabar', fileMatch: ['/**/*.json'], folderUri: 'file:///folder1', schema: { type: 'object', required: ['foo'] } }] });
+
+		const positives = ['file:///folder1/a.json', 'file:///folder1/sub/b.json', 'file:///folder1/sub/deep/c.json'];
+		const negatives = ['file:///folder2/a.json'];
+
+		assertMatchingSchemas(ls, positives, negatives);
+	});
+
+	test('Schema matching, where an anchored fileMatch denotes a sub folder', async function () {
+
+		const ls = getLanguageService({ workspaceContext });
+		ls.configure({ schemas: [{ uri: 'http://myschemastore/myschemabar', fileMatch: ['/sub/*.json'], folderUri: 'file:///folder1', schema: { type: 'object', required: ['foo'] } }] });
+
+		const positives = ['file:///folder1/sub/b.json'];
+		const negatives = ['file:///folder1/a.json', 'file:///folder1/sub/deep/c.json'];
+
+		assertMatchingSchemas(ls, positives, negatives);
+	});
+
+	test('Schema matching, where an anchored fileMatch is combined with an exclusion', async function () {
+
+		const ls = getLanguageService({ workspaceContext });
+		ls.configure({ schemas: [{ uri: 'http://myschemastore/myschemabar', fileMatch: ['/*.json', '!/generated.json'], folderUri: 'file:///folder1', schema: { type: 'object', required: ['foo'] } }] });
+
+		const positives = ['file:///folder1/a.json'];
+		const negatives = ['file:///folder1/generated.json', 'file:///folder1/sub/b.json'];
+
+		assertMatchingSchemas(ls, positives, negatives);
+	});
+
+	test('Schema matching, where a leading slash without a folder URI keeps matching at any depth', async function () {
+
+		const ls = getLanguageService({ workspaceContext });
+		ls.configure({ schemas: [{ uri: 'http://myschemastore/myschemabar', fileMatch: ['/*.json'], schema: { type: 'object', required: ['foo'] } }] });
+
+		const positives = ['file:///folder1/a.json', 'file:///folder1/sub/b.json'];
+		const negatives = ['file:///folder1/a.txt'];
+
+		assertMatchingSchemas(ls, positives, negatives);
+	});
+
 
 	test('Resolving circular $refs', async function () {
 
