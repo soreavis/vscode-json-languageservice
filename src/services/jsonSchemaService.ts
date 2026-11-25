@@ -830,6 +830,7 @@ export class JSONSchemaService implements IJSONSchemaService {
 				// A $ref to a sub-schema with an $id (i.e #hello)
 				section = findSchemaById(sourceRoot, fragment);
 			}
+			// Compare before `section` is normalized or cloned below.
 			const isResourceRoot = section === sectionBase;
 			// A boolean is a valid JSON Schema: `true` accepts everything ({}) and
 			// `false` rejects everything ({ not: {} }). Normalize so it merges like any
@@ -838,6 +839,10 @@ export class JSONSchemaService implements IJSONSchemaService {
 				section = section ? {} : { not: {} };
 			}
 			if (section) {
+				// The section's subschemas keep the base of the resource they are in, wherever they are merged.
+				if (section !== sourceRoot) {
+					JSONSchemaService.traverseSchemaProperties(section, child => getLexicalBase(child, sectionBase, sectionBaseHandle));
+				}
 				// If the found section contains a $ref that needs to be resolved
 				// relative to a different base (e.g. it's inside a schema with $id),
 				// pre-resolve it now so the merged target carries the correct base.

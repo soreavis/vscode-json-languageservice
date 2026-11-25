@@ -550,6 +550,55 @@ suite('JSON Schema', () => {
 					$defs: { spell: { properties: { entries: { description: 'Entry', $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
 				}
 			}
+		},
+		{
+			name: 'alias to a definition',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { spell: { $ref: 'spells/spell.json#/$defs/alias' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					$defs: { alias: { $ref: '#/$defs/spell' }, spell: { properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
+				}
+			}
+		},
+		{
+			name: 'alias to a definition, draft-07',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'http://json-schema.org/draft-07/schema#',
+					properties: { spell: { $ref: 'spells/spell.json#/definitions/alias' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					definitions: { alias: { $ref: '#/definitions/spell' }, spell: { properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
+				}
+			}
+		},
+		{
+			name: 'alias to the document root',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { spell: { $ref: 'spells/spell.json#/$defs/alias' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					$defs: { alias: { $ref: '#' } },
+					properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } }
+				}
+			}
+		},
+		{
+			name: 'alias to a definition, cycle one level down',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { spell: { $ref: 'spells/spell.json#/$defs/alias' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					$defs: { alias: { $ref: '#/$defs/spell' }, spell: { allOf: [{ properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } } }] } }
+				}
+			}
 		}
 	];
 	for (const { name, schemas } of cyclicRefCases) {
@@ -562,6 +611,87 @@ suite('JSON Schema', () => {
 			const diagnostics = await ls.doValidation(textDoc, jsonDoc);
 
 			assert.deepStrictEqual(diagnostics.map(d => d.message), ['Incorrect type. Expected "string".']);
+		});
+	}
+
+	test('Relative $refs in two documents that reference each other keep their document base', async function () {
+		const schemas: { [uri: string]: JSONSchema } = {
+			'https://example.com/schemas/main.json': {
+				$schema: 'https://json-schema.org/draft/2020-12/schema',
+				properties: { top: { $ref: 'x/a.json' } }
+			},
+			'https://example.com/schemas/x/a.json': { properties: { b: { $ref: '../y/b.json' }, s: { $ref: 'str.json' } } },
+			'https://example.com/schemas/y/b.json': { properties: { a: { $ref: '../x/a.json' }, n: { $ref: 'num.json' } } },
+			'https://example.com/schemas/x/str.json': { type: 'string' },
+			'https://example.com/schemas/y/num.json': { type: 'number' }
+		};
+		const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
+		ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
+		const { textDoc, jsonDoc } = toDocument('{"top":{"s":1,"b":{"n":"x","a":{"s":2,"b":{"n":"y"}}}}}', undefined, 'file:///test.json');
+
+		const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+
+		assert.deepStrictEqual(diagnostics.map(d => d.message).sort(), [
+			'Incorrect type. Expected "number".',
+			'Incorrect type. Expected "number".',
+			'Incorrect type. Expected "string".',
+			'Incorrect type. Expected "string".'
+		]);
+	});
+
+	for (const [id, leaf] of [
+		['https://example.com/other/other.json', 'https://example.com/other/leaf.json'],
+		['sub/other.json', 'https://example.com/schemas/docs/sub/leaf.json']
+	]) {
+		test(`External $ref to a document resolves against the document's own $id (${id})`, async function () {
+			const schemas: { [uri: string]: JSONSchema } = {
+				'https://example.com/schemas/main.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { p: { $ref: 'docs/other.json' } }
+				},
+				'https://example.com/schemas/docs/other.json': { $id: id, properties: { n: { $ref: 'leaf.json' } } },
+				[leaf]: { type: 'string' }
+			};
+			const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
+			ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
+			const { textDoc, jsonDoc } = toDocument('{"p":{"n":1}}', undefined, 'file:///test.json');
+
+			const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+
+			assert.deepStrictEqual(diagnostics.map(d => d.message), ['Incorrect type. Expected "string".']);
+		});
+	}
+
+	const nestedIdFragmentCases: { name: string; x: JSONSchema; expected: string[] }[] = [
+		{
+			name: 'after a $ref to the whole file',
+			x: { properties: { r: { $ref: 'https://example.com/schemas/lib/lib.json' }, s: { $ref: 'p.json' } } },
+			expected: ['Incorrect type. Expected "string".']
+		},
+		{
+			name: 'with a fragment-only $ref',
+			x: { properties: { s: { $ref: 'p.json' }, q: { $ref: '#/$defs/q' } } },
+			expected: ['Incorrect type. Expected "string".', 'Incorrect type. Expected "string".']
+		}
+	];
+	for (const { name, x, expected } of nestedIdFragmentCases) {
+		test(`External $ref to a fragment of a nested $id resource resolves against that resource (${name})`, async function () {
+			const schemas: { [uri: string]: JSONSchema } = {
+				'https://example.com/schemas/main.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { x: { $ref: 'lib/lib.json#/$defs/inner/$defs/x' } }
+				},
+				'https://example.com/schemas/lib/lib.json': { $defs: { inner: { $id: 'deep/inner.json', $defs: { x, q: { type: 'string' } } } } },
+				'https://example.com/schemas/lib/deep/p.json': { type: 'string' },
+				'https://example.com/schemas/lib/p.json': { type: 'number' }
+			};
+			const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
+			ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
+			const { textDoc, jsonDoc } = toDocument('{"x":{"s":true,"q":true}}', undefined, 'file:///test.json');
+
+			const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+
+			assert.deepStrictEqual(diagnostics.map(d => d.message), expected);
 		});
 	}
 
@@ -598,6 +728,11 @@ suite('JSON Schema', () => {
 			media: { $defs: { lib: { $id: 'lib/media.json', $defs: { href: { properties: { path: { $ref: '#/$defs/path' } } }, path: { type: 'string' } } } } }
 		},
 		{
+			name: 'fragment-only $ref in a nested $id resource',
+			cover: { description: 'Cover', $ref: 'media.json#/$defs/lib/$defs/href' },
+			media: { $defs: { lib: { $id: 'lib/media.json', $defs: { href: { $ref: '#/$defs/object' }, object: { properties: { path: { $ref: 'path.json' } } } } } } }
+		},
+		{
 			name: 'nested $id resource',
 			cover: { description: 'Cover', $ref: 'media.json#/$defs/lib' },
 			media: { $defs: { lib: { $id: 'lib/media.json', properties: { path: { $ref: '#/$defs/path' } }, $defs: { path: { type: 'string' } } } } }
@@ -619,7 +754,8 @@ suite('JSON Schema', () => {
 			const schemas: { [uri: string]: JSONSchema } = {
 				'https://example.com/schemas/main.json': { $schema: draft, properties: { cover } },
 				'https://example.com/schemas/media.json': media,
-				'https://example.com/schemas/shapes.json': { $defs: { object: { properties: { path: { $ref: '#/$defs/path' } } }, path: { type: 'string' } } }
+				'https://example.com/schemas/shapes.json': { $defs: { object: { properties: { path: { $ref: '#/$defs/path' } } }, path: { type: 'string' } } },
+				'https://example.com/schemas/lib/path.json': { type: 'string' }
 			};
 			const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
 			ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
@@ -631,28 +767,34 @@ suite('JSON Schema', () => {
 		});
 	}
 
-	test('External $ref with sibling keywords keeps the referenced document as the $recursiveRef target', async function () {
-		const schemas: { [uri: string]: JSONSchema } = {
-			'https://example.com/schemas/main.json': {
-				$schema: 'https://json-schema.org/draft/2019-09/schema',
-				properties: { tree: { description: 'Tree', $ref: 'tree.json' } }
-			},
-			'https://example.com/schemas/tree.json': {
-				$ref: 'node.json',
-				properties: { value: { type: 'string' }, children: { type: 'array', items: { $recursiveRef: '#' } } }
-			},
-			'https://example.com/schemas/node.json': {
-				type: 'object'
-			}
-		};
-		const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
-		ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
-		const { textDoc, jsonDoc } = toDocument('{"tree":{"children":[{"value":1}]}}', undefined, 'file:///test.json');
+	const tree: JSONSchema = {
+		$ref: 'node.json',
+		properties: { value: { type: 'string' }, children: { type: 'array', items: { $recursiveRef: '#' } } }
+	};
+	const recursiveRefCases: [string, string, JSONSchema][] = [
+		['whole document', 'tree.json', tree],
+		['nested $id resource', 'trees.json#/$defs/tree', { $defs: { tree: { $id: 'embedded-tree.json', ...tree } } }]
+	];
+	for (const [name, ref, trees] of recursiveRefCases) {
+		test(`External $ref with sibling keywords keeps the referenced resource as the $recursiveRef target (${name})`, async function () {
+			const schemas: { [uri: string]: JSONSchema } = {
+				'https://example.com/schemas/main.json': {
+					$schema: 'https://json-schema.org/draft/2019-09/schema',
+					properties: { tree: { description: 'Tree', $ref: ref } }
+				},
+				'https://example.com/schemas/tree.json': tree,
+				'https://example.com/schemas/trees.json': trees,
+				'https://example.com/schemas/node.json': { type: 'object' }
+			};
+			const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
+			ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
+			const { textDoc, jsonDoc } = toDocument('{"tree":{"children":[{"value":1}]}}', undefined, 'file:///test.json');
 
-		const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+			const diagnostics = await ls.doValidation(textDoc, jsonDoc);
 
-		assert.deepStrictEqual(diagnostics.map(d => d.message), ['Incorrect type. Expected "string".']);
-	});
+			assert.deepStrictEqual(diagnostics.map(d => d.message), ['Incorrect type. Expected "string".']);
+		});
+	}
 
 	test('Resolving $refs 3', async function () {
 		const service = new SchemaService.JSONSchemaService(newMockRequestService(), workspaceContext);
