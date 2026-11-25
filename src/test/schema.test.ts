@@ -695,6 +695,68 @@ suite('JSON Schema', () => {
 		});
 	}
 
+	const nestedIdResourceCases: { name: string; main: JSONSchema; content: string; expected: string[] }[] = [
+		{
+			name: '$ref to a nested $id resource inside another one',
+			main: { $schema: 'https://json-schema.org/draft/2020-12/schema', properties: { p: { $ref: 'b/f.json#/$defs/N/$defs/MM' } } },
+			content: '{"p":{"v":0}}',
+			expected: ['Value must be "BNM-leaf".']
+		},
+		{
+			name: 'nested $id resource and its fragment, no $schema',
+			main: { properties: { n: { description: 'N', $ref: 'b/f.json#/$defs/N' }, m: { description: 'M', $ref: 'b/f.json#/$defs/N/$defs/M' } } },
+			content: '{"n":{"k":0},"m":{"k":0}}',
+			expected: ['Value must be "N-K".', 'Value must be "N-K".']
+		}
+	];
+	for (const { name, main, content, expected } of nestedIdResourceCases) {
+		test(`External $ref into nested $id resources resolves against the innermost resource (${name})`, async function () {
+			const schemas: { [uri: string]: JSONSchema } = {
+				'https://example.com/schemas/main.json': main,
+				'https://example.com/schemas/b/f.json': {
+					$defs: {
+						K: { const: 'F-K' },
+						N: {
+							$id: 'n/inner.json',
+							properties: { k: { $ref: '#/$defs/K' } },
+							$defs: {
+								K: { const: 'N-K' },
+								M: { properties: { k: { $ref: '#/$defs/K' } } },
+								MM: { $id: 'm/deep.json', properties: { v: { $ref: 'leaf.json' } } }
+							}
+						}
+					}
+				},
+				'https://example.com/schemas/b/n/m/leaf.json': { const: 'BNM-leaf' }
+			};
+			const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
+			ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
+			const { textDoc, jsonDoc } = toDocument(content, undefined, 'file:///test.json');
+
+			const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+
+			assert.deepStrictEqual(diagnostics.map(d => d.message), expected);
+		});
+	}
+
+	test('Without $schema, a subschema beside an external $ref resolves against its own document', async function () {
+		const schemas: { [uri: string]: JSONSchema } = {
+			'https://example.com/schemas/main.json': {
+				properties: { p: { $ref: 'b/base.json', properties: { x: { $ref: '#/definitions/foo' } } } },
+				definitions: { foo: { type: 'string' } }
+			},
+			'https://example.com/schemas/b/base.json': { type: 'object', definitions: { foo: { type: 'number' } } }
+		};
+		const ls = getLanguageService({ schemaRequestService: newMockRequestService(schemas), workspaceContext });
+		ls.configure({ schemas: [{ uri: 'https://example.com/schemas/main.json', fileMatch: ['*.json'] }] });
+		const { textDoc, jsonDoc } = toDocument('{"p":{"x":true}}', undefined, 'file:///test.json');
+
+		const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+
+		// `#/definitions/foo` is written in main.json, so it resolves there, not in b/base.json (as for the same $ref at the root).
+		assert.deepStrictEqual(diagnostics.map(d => d.message), ['Incorrect type. Expected "string".']);
+	});
+
 	const siblingRefCases: { name: string; cover: JSONSchema; media: JSONSchema; draft?: string; expected?: string[] }[] = [
 		{
 			name: 'JSON pointer fragment',
