@@ -500,6 +500,71 @@ suite('JSON Schema', () => {
 		assertInMessage(diagnostics[0].message, 'string');
 	});
 
+	const cyclicRefCases: { name: string; schemas: { [uri: string]: JSONSchema } }[] = [
+		{
+			name: '2020-12',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { spell: { $ref: 'spells/spell.json#/$defs/spell' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					$defs: { spell: { properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
+				}
+			}
+		},
+		{
+			name: 'draft-07',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'http://json-schema.org/draft-07/schema#',
+					properties: { spell: { $ref: 'spells/spell.json#/definitions/spell' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					definitions: { spell: { properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
+				}
+			}
+		},
+		{
+			name: 'relative $ids',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					$id: 'entry.json',
+					properties: { spell: { $ref: 'spells/spell.json#/$defs/spell' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					$id: 'spell.json',
+					$defs: { spell: { properties: { entries: { $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
+				}
+			}
+		},
+		{
+			name: '$ref siblings',
+			schemas: {
+				'https://example.com/schemas/entry.json': {
+					$schema: 'https://json-schema.org/draft/2020-12/schema',
+					properties: { spell: { description: 'Spell', $ref: 'spells/spell.json#/$defs/spell' } }
+				},
+				'https://example.com/schemas/spells/spell.json': {
+					$defs: { spell: { properties: { entries: { description: 'Entry', $ref: '../entry.json' }, source: { $ref: '../source.json' } } } }
+				}
+			}
+		}
+	];
+	for (const { name, schemas } of cyclicRefCases) {
+		test(`Relative $refs reached again through a cyclic $ref keep their document base (${name})`, async function () {
+			const schemaRequestService = newMockRequestService({ ...schemas, 'https://example.com/schemas/source.json': { type: 'string' } });
+			const ls = getLanguageService({ schemaRequestService, workspaceContext });
+			ls.configure({ schemas: [{ uri: 'https://example.com/schemas/entry.json', fileMatch: ['*.json'] }] });
+			const { textDoc, jsonDoc } = toDocument('{"spell":{"source":1}}', undefined, 'file:///test.json');
+
+			const diagnostics = await ls.doValidation(textDoc, jsonDoc);
+
+			assert.deepStrictEqual(diagnostics.map(d => d.message), ['Incorrect type. Expected "string".']);
+		});
+	}
+
 	test('Resolving $refs 3', async function () {
 		const service = new SchemaService.JSONSchemaService(newMockRequestService(), workspaceContext);
 		service.setSchemaContributions({

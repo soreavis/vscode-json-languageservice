@@ -522,6 +522,19 @@ export class JSONSchemaService implements IJSONSchemaService {
 		const embeddedRegisteredFor = new Set<string>();
 		const embeddedSchemaUris = new Set<string>();
 
+		// Merging shares subschemas by reference, so a walk that starts in one document can reach
+		// subschemas of another document before their own walk has resolved them. A subschema
+		// keeps the base it was first reached with, which is the base of the document it is in.
+		const lexicalBases = new WeakMap<JSONSchema, { base: JSONSchema; handle: SchemaHandle }>();
+		const getLexicalBase = (schema: JSONSchema, base: JSONSchema, handle: SchemaHandle) => {
+			let lexicalBase = lexicalBases.get(schema);
+			if (!lexicalBase) {
+				lexicalBase = { base, handle };
+				lexicalBases.set(schema, lexicalBase);
+			}
+			return lexicalBase;
+		};
+
 		const schemaDraft = schema.$schema ? getSchemaDraftFromId(schema.$schema) : undefined;
 		if (schemaDraft === SchemaDraft.v3) {
 			return this.promise.resolve(new ResolvedSchema({}, [toDiagnostic(l10n.t("Draft-03 schemas are not supported."), ErrorCode.SchemaUnsupportedFeature)], [], schemaDraft, undefined));
@@ -1050,7 +1063,8 @@ export class JSONSchemaService implements IJSONSchemaService {
 				}
 
 				JSONSchemaService.traverseSchemaProperties(schema, childSchema => {
-					prefetchExternalRefs(childSchema, newBase, newBaseHandle, seen);
+					const { base, handle } = getLexicalBase(childSchema, newBase, newBaseHandle);
+					prefetchExternalRefs(childSchema, base, handle, seen);
 				});
 			};
 
@@ -1124,7 +1138,10 @@ export class JSONSchemaService implements IJSONSchemaService {
 				const traverseChildren = (): PromiseLike<void> => {
 					let result: PromiseLike<void> = this.promise.resolve(undefined);
 					JSONSchemaService.traverseSchemaProperties(schema, childSchema => {
-						result = result.then(() => traverseWithBaseTracking(childSchema, newBase, newBaseHandle, false, seen));
+						result = result.then(() => {
+							const { base, handle } = getLexicalBase(childSchema, newBase, newBaseHandle);
+							return traverseWithBaseTracking(childSchema, base, handle, false, seen);
+						});
 					});
 					return result;
 				};
