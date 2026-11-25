@@ -599,12 +599,13 @@ export class JSONSchemaService implements IJSONSchemaService {
 			return current;
 		};
 
-		// Like findSectionByJSONPointer, but also tracks the effective base URI
+		// Like findSectionByJSONPointer, but also tracks the effective base schema and URI
 		// through any $id encountered along the path. This is needed so that
 		// $ref values merged from the found section can be resolved against the
 		// correct base, not the document root.
-		const findSectionAndBase = (schema: JSONSchema, path: string, baseHandle: SchemaHandle): { section: any; baseHandle: SchemaHandle } => {
+		const findSectionAndBase = (schema: JSONSchema, path: string, baseHandle: SchemaHandle): { section: any; base: JSONSchema; baseHandle: SchemaHandle } => {
 			let current: any = schema;
+			let currentBase = schema;
 			let currentBaseHandle = baseHandle;
 			if (path[0] === '/') {
 				path = path.substring(1);
@@ -624,11 +625,12 @@ export class JSONSchemaService implements IJSONSchemaService {
 						resolvedUri = contextService.resolveRelativePath(id, currentBaseHandle.uri);
 					}
 					resolvedUri = normalizeId(resolvedUri);
+					currentBase = current;
 					currentBaseHandle = this.getOrAddSchemaHandle(resolvedUri);
 				}
 				return false;
 			});
-			return { section: current, baseHandle: currentBaseHandle };
+			return { section: current, base: currentBase, baseHandle: currentBaseHandle };
 		};
 
 		const findSchemaById = (schema: JSONSchema, id: string) => {
@@ -815,6 +817,7 @@ export class JSONSchemaService implements IJSONSchemaService {
 
 		const mergeRef = (target: JSONSchema, sourceRoot: JSONSchema, sourceHandle: SchemaHandle, refSegment: string | undefined, isolateExternalResource = false): void => {
 			let section;
+			let sectionBase = sourceRoot;
 			let sectionBaseHandle = sourceHandle;
 			const fragment = refSegment === undefined ? undefined : Strings.decodeUriFragment(refSegment);
 			if (fragment === undefined || fragment.length === 0) {
@@ -822,11 +825,12 @@ export class JSONSchemaService implements IJSONSchemaService {
 			} else if (fragment.charAt(0) === '/') {
 				// A $ref to a JSON Pointer (i.e #/definitions/foo)
 				// Track $id base changes along the path so inner $refs resolve correctly.
-				({ section, baseHandle: sectionBaseHandle } = findSectionAndBase(sourceRoot, fragment, sourceHandle));
+				({ section, base: sectionBase, baseHandle: sectionBaseHandle } = findSectionAndBase(sourceRoot, fragment, sourceHandle));
 			} else {
 				// A $ref to a sub-schema with an $id (i.e #hello)
 				section = findSchemaById(sourceRoot, fragment);
 			}
+			const isResourceRoot = section === sectionBase;
 			// A boolean is a valid JSON Schema: `true` accepts everything ({}) and
 			// `false` rejects everything ({ not: {} }). Normalize so it merges like any
 			// other schema (and isn't mistaken for an unresolved section below).
@@ -891,7 +895,12 @@ export class JSONSchemaService implements IJSONSchemaService {
 						}
 						delete refSchema.$id;
 						delete refSchema.id;
-						setHidden(refSchema, '$originalId', normalizeId(resourceUri));
+						if (isResourceRoot) {
+							setHidden(refSchema, '$originalId', normalizeId(resourceUri));
+						} else {
+							// A copy of a fragment is not a resource root: its refs resolve against the resource it is in.
+							lexicalBases.set(refSchema, { base: sectionBase, handle: sectionBaseHandle });
+						}
 					}
 
 					// Move all existing properties from target to siblingSchema, except
